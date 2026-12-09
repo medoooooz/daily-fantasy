@@ -1000,7 +1000,26 @@ async function disablePush(k = 'on') {
 /* ───────── البطولات ───────── */
 const koName = (j, K) => { const left = K - j; return left === 1 ? 'النهائي' : left === 2 ? 'نصف النهائي' : left === 3 ? 'ربع النهائي' : 'دور الـ ' + N(2 ** left); };
 const unitLabel = u => u.t === 'gw' ? 'الجولة ' + N(u.g) : fmtDay(Date.parse(u.k + 'T12:00:00Z'));
-const roundTitle = (t, r) => r < t.cfg.rounds ? 'جولة المجموعات ' + N(r + 1) : koName(r - t.cfg.rounds, t.koRounds);
+/* أسماء الأدوار الإقصائية: لو كل الأدوار ١ ضد ١ بنستخدم الأسماء الكلاسيكية، غير كده بنسمّي من الآخر */
+const koNameT = (t, j) => { const K = t.koRounds, left = K - j; if (!t.ko || t.ko.every(r => r.size === 2)) return koName(j, K); return left === 1 ? 'النهائي' : left === 2 ? 'نصف النهائي' : left === 3 ? 'ربع النهائي' : 'الدور ' + N(j + 1); };
+const koUnitsT = (t, j) => { if (!t.ko) return [t.units[t.cfg.rounds + j]]; let off = 0; for (let i = 0; i < j; i++) off += t.ko[i].legs === 2 ? 2 : 1; return Array.from({ length: t.ko[j].legs === 2 ? 2 : 1 }, (_, l) => t.units[t.cfg.rounds + off + l]); };
+const koLabel = (t, j) => koUnitsT(t, j).map(unitLabel).join(' + ');
+const koTag = r => ' · ' + (r.size > 2 ? (r.size === 3 ? 'ثلاثية' : 'رباعية') + ' يتأهل أول ' + N(r.adv) : '١ ضد ١') + (r.legs === 2 ? ' · ذهاب وإياب' : ' · مباراة واحدة');
+const roundTitle = (t, r) => r < t.cfg.rounds ? 'جولة المجموعات ' + N(r + 1) : koNameT(t, r - t.cfg.rounds);
+const mrow = (t, m, ko) => m.u ? heatRow(t, m, ko) : matchRow(t, m, ko);
+/* مواجهة جماعية (٣ أو ٤): ترتيب المشاركين ونقطهم، وفي الإقصائيات اللي هيتأهل */
+function heatRow(t, m, ko) {
+  const me = meId(t), fin = ko ? !!m.adv : !!m.fin, hl = ko ? (m.adv || m.rk || []) : [];
+  const idx = m.ord ? m.ord : m.u.map((_, i) => i);
+  const rows = idx.map((i, r) => {
+    const u = m.u[i], adv = hl.includes(u);
+    const lg = m.lg ? ' <span class="m" style="font-size:11px">(' + m.lg.map(x => x ? N(x[i]) : '–').join(' + ') + ')</span>' : '';
+    return `<div class="r j" style="padding:5px 0;border-top:1px solid rgba(var(--fg),.12)"><span class="g nm" style="font-size:13px${adv ? ';color:var(--ac)' : ''}${u === me ? ';font-weight:800' : ''}">${m.p ? N(r + 1) + '. ' : ''}${tName(t, u)}${adv ? ' ✓' : ''}</span><span class="d" style="text-align:end">${m.p ? N(m.p[i]) : '–'}${lg}${!ko && m.pl ? ` <span class="m">(+${N(m.pl[i])})</span>` : ''}</span></div>`;
+  }).join('');
+  const lbl = m.u.length === 3 ? 'مواجهة ثلاثية' : m.u.length === 4 ? 'مواجهة رباعية' : 'مواجهة';
+  const st = fin ? '' : (m.p && m.ord ? '<span class="pl lv"><span class="lvd"></span> لايف</span>' : '');
+  return `<div class="k" style="padding:8px 12px${m.u.includes(me) ? ';border-color:var(--af);background:rgba(var(--afr),.18)' : ''}"><div class="r j"><span class="m">${lbl}${ko && m.na ? ' · يتأهل أول ' + N(m.na) : ''}</span>${st}</div>${rows}</div>`;
+}
 
 /* القرعة والجدول (بتتعمل في متصفح الإدارة وبتتخزن في Firestore) */
 function shuffled(arr, rand) { const a = [...arr]; for (let i = a.length - 1; i > 0; i--) { const j = Math.floor(rand() * (i + 1)); [a[i], a[j]] = [a[j], a[i]]; } return a; }
@@ -1028,15 +1047,36 @@ function makeDraw(sizes, legs, rounds, uids, rand) {
   });
   return { groups, fixtures };
 }
+/* قرعة المواجهات الجماعية: كل جولة بنقسم المجموعة لمواجهات من ٣ أو ٤ (أحجام متقاربة) ونقلل تكرار نفس الخصوم */
+function makeDrawMW(sizes, m, rounds, uids, rand) {
+  const sh = shuffled(uids, rand); let i = 0;
+  const groups = sizes.map((z, gi) => ({ name: String.fromCharCode(65 + gi), uids: sh.slice(i, i += z) }));
+  const fixtures = [], key = (a, b) => a < b ? a + '|' + b : b + '|' + a;
+  groups.forEach((g, gi) => {
+    const z = g.uids.length; if (z < 2) return;
+    const h = Math.max(1, Math.ceil(z / m)), base = Math.floor(z / h), rem = z % h, hsz = Array.from({ length: h }, (_, x) => base + (x < rem ? 1 : 0)), met = {};
+    for (let r = 0; r < rounds; r++) {
+      let best = null, bc = Infinity;
+      for (let a = 0; a < 150; a++) {
+        const p = shuffled(g.uids, rand), hs = []; let o = 0, c = 0;
+        hsz.forEach(sz => { hs.push(p.slice(o, o += sz)); });
+        hs.forEach(hh => { for (let x = 0; x < hh.length; x++) for (let y = x + 1; y < hh.length; y++) c += (met[key(hh[x], hh[y])] || 0) ** 2; });
+        if (c < bc) { bc = c; best = hs; if (c === 0) break; }
+      }
+      best.forEach(hh => { for (let x = 0; x < hh.length; x++) for (let y = x + 1; y < hh.length; y++) met[key(hh[x], hh[y])] = (met[key(hh[x], hh[y])] || 0) + 1; fixtures.push({ r, g: gi, u: hh }); });
+    }
+  });
+  return { groups, fixtures };
+}
 /* وحدات الجولات: R جولات مجموعات + K أدوار إقصائية. per = كام مواجهة في الوحدة الواحدة (جولة أو يوم): الجولات المتتالية بتاخد نفس النقط ضد خصوم مختلفين.
    الإقصائيات دايمًا بتبدأ في وحدة جديدة بعد المجموعات. */
-function makeUnits(scope, start, R, K, per = 1) {
-  const gm = Math.ceil(R / per), m = gm + (K ? Math.ceil(K / per) : 0);
+function makeUnits(scope, start, R, K, per = 1, koLegs = null) {
+  const gm = Math.ceil(R / per), kn = koLegs ? koLegs.reduce((a, b) => a + b, 0) : (K ? Math.ceil(K / per) : 0), m = gm + kn;
   let base;
   if (scope === 'gw') base = (start >= 1 && start + m - 1 <= 38) ? Array.from({ length: m }, (_, i) => ({ t: 'gw', g: start + i })) : null;
   else { const days = S.cal || [], i0 = days.findIndex(d => d.k === start); base = (i0 >= 0 && i0 + m <= days.length) ? days.slice(i0, i0 + m).map(d => ({ t: 'day', k: d.k, g: d.g })) : null; }
   if (!base) return null;
-  return [...Array.from({ length: R }, (_, i) => base[Math.floor(i / per)]), ...Array.from({ length: K }, (_, j) => base[gm + Math.floor(j / per)])];
+  return [...Array.from({ length: R }, (_, i) => base[Math.floor(i / per)]), ...(koLegs ? Array.from({ length: kn }, (_, i) => base[gm + i]) : Array.from({ length: K }, (_, j) => base[gm + Math.floor(j / per)]))];
 }
 
 async function loadTours() {
@@ -1108,7 +1148,7 @@ function matchRow(t, m, ko) {
   const col = u => (hi && hi === u) ? ';color:var(--ac)' : '';
   const mine = m.a === me || m.b === me;
   const score = m.bye ? 'bye' : (m.pa == null ? '–' : N(m.pa) + ' – ' + N(m.pb));
-  return `<div class="k" style="padding:10px 12px${mine ? ';border-color:var(--af);background:rgba(var(--afr),.18)' : ''}"><div class="r j"><span class="g nm" style="font-size:13px${col(m.a)}">${tName(t, m.a)}</span><span class="d ctr" style="font-size:16px;min-width:64px">${score}${m.tb ? `<div class="sub">${m.tb === 'cap' ? (t.team && t.team.mode === 'duel' ? 'بمجموع النقط' : t.src === 'p' ? 'بالنتايج المظبوطة' : 'بنقط الكابتن') : 'بالقرعة'}</div>` : (!final && m.pa != null ? '<div class="sub"><span class="lvd"></span> لايف</div>' : (final && !ko && m.w === 'd' ? '<div class="sub">تعادل</div>' : ''))}</span><span class="g nm" style="font-size:13px;text-align:end${col(m.b)}">${tName(t, m.b)}</span></div>${teamSub(t, m)}</div>`;
+  return `<div class="k" style="padding:10px 12px${mine ? ';border-color:var(--af);background:rgba(var(--afr),.18)' : ''}"><div class="r j"><span class="g nm" style="font-size:13px${col(m.a)}">${tName(t, m.a)}</span><span class="d ctr" style="font-size:16px;min-width:64px">${score}${m.lg ? '<div class="sub">' + m.lg.map(x => x ? N(x[0]) + '–' + N(x[1]) : '–').join(' · ') + '</div>' : ''}${m.tb ? `<div class="sub">${m.tb === 'cap' ? (t.team && t.team.mode === 'duel' ? 'بمجموع النقط' : t.src === 'p' ? 'بالنتايج المظبوطة' : 'بنقط الكابتن') : 'بالقرعة'}</div>` : (!final && m.pa != null ? '<div class="sub"><span class="lvd"></span> لايف</div>' : (final && !ko && m.w === 'd' ? '<div class="sub">تعادل</div>' : ''))}</span><span class="g nm" style="font-size:13px;text-align:end${col(m.b)}">${tName(t, m.b)}</span></div>${teamSub(t, m)}</div>`;
 }
 function groupsHtml(t, st) {
   const k = t.cfg.qualifiers, me = meId(t);
@@ -1116,7 +1156,7 @@ function groupsHtml(t, st) {
   return t.groups.map((g, gi) => {
     const rows = st && st.tables[gi] ? st.tables[gi].rows : g.uids.map(u => ({ uid: u, P: 0, W: 0, D: 0, L: 0, pts: 0 }));
     return `<div class="k" style="padding:8px 12px"><div class="r j"><b>${t.cfg.groups > 1 ? 'المجموعة ' + esc(g.name) : 'الدوري'}</b>${k > 0 ? `<span class="m">يتأهل أول ${N(Math.min(k, g.uids.length))}</span>` : ''}</div>
-    <div class="m" style="${grid};padding:8px 9px 4px 0"><span>#</span><span>${t.teams ? 'الفريق' : 'اللاعب'}</span><span>لعب</span><span>ف</span><span>ت</span><span>خ</span><span>نقط</span></div>
+    <div class="m" style="${grid};padding:8px 9px 4px 0"><span>#</span><span>${t.teams ? 'الفريق' : 'اللاعب'}</span>${t.cfg.mw > 2 ? '<span>لعب</span><span>أول</span><span>وسط</span><span>آخر</span>' : '<span>لعب</span><span>ف</span><span>ت</span><span>خ</span>'}<span>نقط</span></div>
     ${rows.map((r, i) => `<div style="${grid};padding:7px ${i < k ? '6px' : '9px'} 7px 0;border-top:1px solid rgba(var(--fg),.14);${i < k ? 'border-right:3px solid var(--af);' : ''}${r.uid === me ? 'background:rgba(var(--afr),.14);' : ''}"><span class="d">${N(i + 1)}</span><span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap"><span style="font-weight:700">${tName(t, r.uid)}</span>${r.lv ? ' <span class="lvd"></span>' : ''}${t.teams ? `<span class="m" style="display:block;font-size:11px;overflow:hidden;text-overflow:ellipsis">${teamMem(t, r.uid)}</span>` : ''}</span><span>${N(r.P)}</span><span>${N(r.W)}</span><span>${N(r.D)}</span><span>${N(r.L)}</span><span class="d" style="color:var(--ac)">${N(r.pts)}</span></div>`).join('')}</div>`;
   }).join('') + (st ? (st.live ? '<div class="m"><span class="lvd"></span> الجدول بيتحسب لايف من النقط الحالية ويتحدث لوحده، والنتايج بتتثبّت لما الجولة تخلص (بعد مراجعة البونص).</div>' : '<div class="m">الجدول متثبّت من الجولات النهائية.</div>') : '<div class="m">النتايج بتظهر مع أول نقط في الجولة.</div>');
 }
@@ -1124,27 +1164,27 @@ function roundBlock(t, st, r) {
   const R = t.cfg.rounds, unit = t.units[r];
   if (r < R) {
     const rd = st && st.rounds[r];
-    const ms = rd ? rd.matches : t.fixtures.filter(f => f.r === r).map(f => ({ g: f.g, a: f.a, b: f.b, pa: null, pb: null, w: null }));
+    const ms = rd ? rd.matches : t.fixtures.filter(f => f.r === r).map(f => f.u ? { g: f.g, u: f.u } : ({ g: f.g, a: f.a, b: f.b, pa: null, pb: null, w: null }));
     const status = rd ? (rd.final ? '<span class="pl ok">نهائية</span>' : rd.started ? '<span class="pl lv">مؤقتة</span>' : '<span class="pl">لسه</span>') : '<span class="pl">لسه</span>';
     const body = t.cfg.groups > 1
-      ? t.groups.map((g, gi) => { const l = ms.filter(m => m.g === gi); return l.length ? `<div class="m mt">المجموعة ${esc(g.name)}</div>${l.map(m => matchRow(t, m, false)).join('')}` : ''; }).join('')
-      : ms.map(m => matchRow(t, m, false)).join('');
+      ? t.groups.map((g, gi) => { const l = ms.filter(m => m.g === gi); return l.length ? `<div class="m mt">المجموعة ${esc(g.name)}</div>${l.map(m => mrow(t, m, false)).join('')}` : ''; }).join('')
+      : ms.map(m => mrow(t, m, false)).join('');
     return `<div class="r j"><b>${roundTitle(t, r)}</b>${status}</div><div class="m">${unitLabel(unit)}</div>${body || '<div class="k ctr">مفيش مباريات في الجولة دي.</div>'}`;
   }
   const j = r - R, kr = st && st.ko[j];
   const status = kr ? (kr.final ? '<span class="pl ok">نهائية</span>' : kr.started ? '<span class="pl lv">مؤقتة</span>' : '<span class="pl">لسه</span>') : '<span class="pl">لسه</span>';
-  return `<div class="r j"><b>${roundTitle(t, r)}</b>${status}</div><div class="m">${unitLabel(unit)}</div>${kr ? kr.matches.map(m => matchRow(t, m, true)).join('') : '<div class="k ctr">بتتحدد بعد ما دور المجموعات يخلص.</div>'}`;
+  return `<div class="r j"><b>${roundTitle(t, r)}</b>${status}</div><div class="m">${koLabel(t, j)}${t.ko && t.ko[j] ? koTag(t.ko[j]) : ''}</div>${kr && kr.matches.length ? kr.matches.map(m => mrow(t, m, true)).join('') : '<div class="k ctr">بتتحدد بعد ما دور المجموعات يخلص.</div>'}`;
 }
 function roundsHtml(t, st) {
   const total = t.cfg.rounds + t.koRounds, r = S.tt.r ?? curRound(t, st);
-  const chips = Array.from({ length: total }, (_, i) => `<button class="bt ${i === r ? 'on' : ''}" data-act="tround" data-r="${i}" style="font-size:13px">${i < t.cfg.rounds ? 'ج' + N(i + 1) : koName(i - t.cfg.rounds, t.koRounds)}</button>`).join('');
+  const chips = Array.from({ length: total }, (_, i) => `<button class="bt ${i === r ? 'on' : ''}" data-act="tround" data-r="${i}" style="font-size:13px">${i < t.cfg.rounds ? 'ج' + N(i + 1) : koNameT(t, i - t.cfg.rounds)}</button>`).join('');
   return `<div class="tg" style="padding:0 0 8px">${chips}</div>${roundBlock(t, st, r)}`;
 }
 function koHtml(t, st) {
   if (t.cfg.qualifiers <= 0) return '<div class="k ctr">البطولة دي دوري بس من غير إقصائيات.</div>';
   if (!st || !st.groupDone) return `<div class="k ctr">الإقصائيات بتبدأ لما دور المجموعات يخلص (${N(t.koRounds)} أدوار).</div>`;
   return (st.champion ? `<div class="k r j" style="border-color:#f5b301;background:rgba(245,179,1,.18)"><b>بطل البطولة</b><span class="d" style="font-size:20px">${tName(t, st.champion)}</span></div>` : '')
-    + st.ko.map(kr => `<div class="r j mt"><b>${koName(kr.j, t.koRounds)}</b><span class="m">${unitLabel(kr.unit)}</span></div>${kr.matches.map(m => matchRow(t, m, true)).join('')}`).join('');
+    + st.ko.map(kr => `<div class="r j mt"><b>${koNameT(t, kr.j)}</b><span class="m">${koLabel(t, kr.j)}${t.ko && t.ko[kr.j] ? koTag(t.ko[kr.j]) : ''}</span></div>${kr.matches.length ? kr.matches.map(m => mrow(t, m, true)).join('') : '<div class="k ctr m">بتتحدد بعد الدور اللي قبله.</div>'}`).join('');
 }
 function mineHtml(t, st) {
   const me = meId(t), out = [];
@@ -1153,10 +1193,10 @@ function mineHtml(t, st) {
   if (st && st.tables[gi]) { const i = st.tables[gi].rows.findIndex(r => r.uid === me); out.push(`<div class="k r j"><div><b>ترتيبك في ${t.cfg.groups > 1 ? 'المجموعة ' + esc(t.groups[gi].name) : 'الدوري'}</b><div class="m">${N(st.tables[gi].rows[i].pts)} نقطة بعد ${N(st.tables[gi].rows[i].P)} مباريات</div></div><span class="d" style="font-size:28px">${N(i + 1)}</span></div>`); }
   const R = t.cfg.rounds;
   for (let r = 0; r < R; r++) {
-    const ms = (st ? st.rounds[r].matches : t.fixtures.filter(f => f.r === r)).filter(m => m.a === me || m.b === me);
-    if (ms.length) out.push(`<div class="r j mt"><b>${roundTitle(t, r)}</b><span class="m">${unitLabel(t.units[r])}</span></div>${ms.map(m => matchRow(t, { pa: null, pb: null, w: null, ...m }, false)).join('')}`);
+    const ms = (st ? st.rounds[r].matches : t.fixtures.filter(f => f.r === r)).filter(m => m.a === me || m.b === me || (m.u && m.u.includes(me)));
+    if (ms.length) out.push(`<div class="r j mt"><b>${roundTitle(t, r)}</b><span class="m">${unitLabel(t.units[r])}</span></div>${ms.map(m => mrow(t, m.u ? m : { pa: null, pb: null, w: null, ...m }, false)).join('')}`);
   }
-  if (st) st.ko.forEach(kr => { const ms = kr.matches.filter(m => m.a === me || m.b === me); if (ms.length) out.push(`<div class="r j mt"><b>${koName(kr.j, t.koRounds)}</b><span class="m">${unitLabel(kr.unit)}</span></div>${ms.map(m => matchRow(t, m, true)).join('')}`); });
+  if (st) st.ko.forEach(kr => { const ms = kr.matches.filter(m => m.a === me || m.b === me || (m.u && m.u.includes(me))); if (ms.length) out.push(`<div class="r j mt"><b>${koNameT(t, kr.j)}</b><span class="m">${koLabel(t, kr.j)}</span></div>${ms.map(m => mrow(t, m, true)).join('')}`); });
   return out.join('') || '<div class="k ctr">مفيش مباريات ليك لسه.</div>';
 }
 function draftBody(t) {
@@ -1171,7 +1211,7 @@ function vTourList() {
 function vTourDetail() {
   const T = S.tour; if (!T) return vLoading();
   const { t, st } = T, tab = S.tt.tab;
-  const head = `<div class="h"><button class="bt" data-act="tback" style="padding:0 14px" aria-label="رجوع">›</button><div class="g"><b style="font-size:20px">${esc(t.name)}</b><div class="m">${t.teams ? (t.team.mode === 'duel' ? 'فرق · مواجهات فردية · ' : 'فرق · مجموع النقط · ') : ''}${t.src === 'p' ? 'توقعات · ' : t.src === 'c' ? 'الكروت · ' : t.src === 's' ? 'صنفلي · ' : ''}${t.scope === 'day' ? 'المواجهات بنقط اليوم' : 'المواجهات بنقط الجولة'}${t.per > 1 ? ' (' + N(t.per) + ' مواجهات في ' + (t.scope === 'day' ? 'اليوم' : 'الجولة') + ')' : ''} · ${t.status === 'draft' ? 'مسودة' : (st && st.finished) ? 'انتهت' : 'شغالة'}</div></div></div>`;
+  const head = `<div class="h"><button class="bt" data-act="tback" style="padding:0 14px" aria-label="رجوع">›</button><div class="g"><b style="font-size:20px">${esc(t.name)}</b><div class="m">${t.teams ? (t.team.mode === 'duel' ? 'فرق · مواجهات فردية · ' : 'فرق · مجموع النقط · ') : ''}${t.cfg.mw > 2 ? 'مواجهات ' + (t.cfg.mw === 3 ? 'ثلاثية' : 'رباعية') + ' · ' : ''}${t.src === 'p' ? 'توقعات · ' : t.src === 'c' ? 'الكروت · ' : t.src === 's' ? 'صنفلي · ' : ''}${t.scope === 'day' ? 'المواجهات بنقط اليوم' : 'المواجهات بنقط الجولة'}${t.per > 1 ? ' (' + N(t.per) + ' مواجهات في ' + (t.scope === 'day' ? 'اليوم' : 'الجولة') + ')' : ''} · ${t.status === 'draft' ? 'مسودة' : (st && st.finished) ? 'انتهت' : 'شغالة'}</div></div></div>`;
   if (t.status === 'draft') return head + draftBody(t);
   const tabs = [['groups', 'المجموعات'], ['rounds', 'المباريات'], ['ko', 'الإقصائيات'], ['mine', 'بطولتي']];
   const body = tab === 'groups' ? groupsHtml(t, st) : tab === 'rounds' ? roundsHtml(t, st) : tab === 'ko' ? koHtml(t, st) : mineHtml(t, st);
@@ -1179,7 +1219,7 @@ function vTourDetail() {
 }
 
 /* إنشاء بطولة جديدة (للإدارة) */
-const newTn = () => ({ name: '', groups: 1, legs: 1, rounds: null, k: 0, scope: 'gw', src: 'f', per: 1, tsize: 1, tmode: 'sum', tform: 'random', assign: {}, tnames: [], start: null, custom: false, sizes: null, picked: {} });
+const newTn = () => ({ name: '', mw: 2, mwPts: { 3: [3, 1, 0], 4: [4, 2, 1, 0] }, ko: null, groups: 1, legs: 1, rounds: null, k: 0, scope: 'gw', src: 'f', per: 1, tsize: 1, tmode: 'sum', tform: 'random', assign: {}, tnames: [], start: null, custom: false, sizes: null, picked: {} });
 function tnCalc() {
   const tn = S.tn, n0 = Object.keys(tn.picked).filter(u => tn.picked[u]).length;
   const uname = u => ((S.users || []).find(x => x.id === u) || {}).username || '';
@@ -1187,9 +1227,14 @@ function tnCalc() {
   const ts = Math.max(1, tn.tsize || 1), np = ts > 1 ? Math.floor(n / ts) : n;   // np = عدد المشاركين في القرعة (فرق لو البطولة فرق)
   const g = Math.max(1, tn.groups);
   const sizes = (tn.custom && tn.sizes && tn.sizes.length === g) ? tn.sizes : evenSizes(np, g);
-  const maxR = maxRounds(sizes, tn.legs), R = Math.max(1, Math.min(tn.rounds ?? maxR, maxR || 1));
+  const mw = tn.mw > 2 ? tn.mw : 2, legs = mw > 2 ? 1 : tn.legs;
+  const maxR = mw > 2 ? 12 : maxRounds(sizes, legs), defR = mw > 2 ? Math.min(maxR, Math.max(3, Math.min(6, Math.max(...sizes) - 1))) : maxR, R = Math.max(1, Math.min(tn.rounds ?? defR, maxR || 1));
   const minSize = Math.min(...sizes), k = Math.min(tn.k, minSize);
-  const K = koCount(sizes, k);
+  const Q0 = sizes.reduce((a, z) => a + Math.min(k, z), 0), sig = k + '|' + sizes.join(',');
+  if (tn.ko && tn.koSig !== sig) tn.ko = null;
+  const ko = (k > 0 && Q0 > 1) ? ((tn.ko && tn.ko.length) ? tn.ko.map(r => { const size = r.size === 3 || r.size === 4 ? r.size : 2; return { size, adv: size === 2 ? 1 : Math.max(1, Math.min(r.adv || 1, size - 1)), legs: r.legs === 2 ? 2 : 1 }; }) : Array.from({ length: koCount(sizes, k) }, () => ({ size: 2, adv: 1, legs: 1 }))) : [];
+  const K = ko.length;
+  const plan = []; { let q = Q0; ko.forEach(r => { let out; if (q <= 1) out = q; else if (r.size === 2) { let P = 1; while (P < q) P *= 2; out = P / 2; } else { const H = Math.ceil(q / r.size), b = Math.floor(q / H), rm = q % H; out = 0; for (let i = 0; i < H; i++) { const z = b + (i < rm ? 1 : 0); out += z < 2 ? 1 : Math.min(r.adv, z - 1); } } plan.push({ in: q, out }); q = out; }); }
   const start = tn.start ?? (tn.scope === 'gw' ? (S.gw || 1) : ((S.cal || []).find(d => d.k >= dayKey(Date.now())) || {}).k);
   let err = '';
   if (!tn.name.trim()) err = 'اكتب اسم البطولة';
@@ -1198,6 +1243,9 @@ function tnCalc() {
   else if (ts > 1 && np < 2) err = 'محتاج فريقين على الأقل';
   else if (sizes.reduce((a, b) => a + b, 0) !== np) err = 'مجموع أحجام المجموعات (' + N(sizes.reduce((a, b) => a + b, 0)) + ') لازم يساوي عدد ' + (ts > 1 ? 'الفرق' : 'اللاعبين') + ' (' + N(np) + ')';
   else if (minSize < 2) err = 'كل مجموعة لازم فيها ' + (ts > 1 ? 'فريقين' : 'لاعبين') + ' على الأقل';
+  else if (ts > 1 && tn.tmode === 'duel' && (mw > 2 || ko.some(r => r.size > 2))) err = 'المواجهات الثلاثية والرباعية مع الفرق بتشتغل بمجموع النقط بس';
+  else if (plan.some(p => p.in <= 1)) err = 'عدد الأدوار الإقصائية أكتر من اللازم، شيل دور';
+  else if (plan.length && plan[plan.length - 1].out !== 1) err = 'الإقصائيات بتنتهي بـ ' + N(plan[plan.length - 1].out) + ' مش بطل واحد: عدّل الأدوار أو اضغط ضبط تلقائي';
   const asg = {};
   uids.forEach((u, i) => { asg[u] = (tn.assign && tn.assign[u] != null && tn.assign[u] < np) ? tn.assign[u] : Math.min(Math.max(np - 1, 0), Math.floor(i / ts)); });
   if (!err && ts > 1 && tn.tform === 'manual') {
@@ -1206,9 +1254,24 @@ function tnCalc() {
     if (bad >= 0) err = 'الفرق لازم تبقى متساوية: ' + (tn.tnames[bad] || 'فريق ' + N(bad + 1)) + ' فيه ' + N(cnt[bad]) + ' من ' + N(ts);
   }
   const per = Math.max(1, Math.min(6, tn.per || 1));
-  const units = err ? null : makeUnits(tn.scope, start, R, K, per);
+  const units = err ? null : makeUnits(tn.scope, start, R, K, per, K ? ko.map(r => r.legs) : null);
   if (!err && !units) err = tn.scope === 'gw' ? 'الجولات هتعدّي الجولة ٣٨، قدّم الجولة الأولى' : 'مفيش أيام كفاية في التقويم، قدّم اليوم الأول';
-  return { uids, n, np, ts, asg, sizes, maxR, R, k, K, start, per, units, err };
+  return { uids, n, np, ts, asg, sizes, maxR, R, k, K, ko, plan, sig, mw, legs, mwPts: mw > 2 ? tn.mwPts[mw] : null, start, per, units, err };
+}
+function koEditHtml(c) {
+  const tmp = { ko: c.ko, koRounds: c.K };
+  const chip = (on, attrs, l, act = 'tnko') => `<button class="bt ${on ? 'on' : ''}" data-act="${act}" ${attrs} style="height:34px;padding:0 10px;font-size:13px">${l}</button>`;
+  const chain = [c.plan[0].in, ...c.plan.map(p => p.out)].map(N).join(' ← ');
+  const rows = c.ko.map((r, j) => `<div style="border-top:1px solid rgba(var(--fg),.14);padding:8px 0;margin-top:8px"><div class="r j"><b>${koNameT(tmp, j)}</b><span class="m">${N(c.plan[j].in)} ← ${N(c.plan[j].out)}</span></div>
+    <div class="tg mt">${[[2, '١ ضد ١'], [3, 'ثلاثية'], [4, 'رباعية']].map(([v, l]) => chip(r.size === v, `data-j="${j}" data-f="size" data-v="${v}"`, l)).join('')}</div>
+    <div class="tg mt">${chip(r.legs === 1, `data-j="${j}" data-f="legs" data-v="1"`, 'مباراة واحدة')}${chip(r.legs === 2, `data-j="${j}" data-f="legs" data-v="2"`, 'ذهاب وإياب')}</div>
+    ${r.size > 2 ? `<div class="r j mt"><span class="m">يتأهل من كل مواجهة</span><span class="r" style="gap:6px"><button class="bt" style="width:44px;padding:0" data-act="tnko" data-j="${j}" data-f="adv" data-v="${r.adv + 1}" aria-label="زيادة">+</button><span class="d" style="min-width:28px;text-align:center">${N(r.adv)}</span><button class="bt" style="width:44px;padding:0" data-act="tnko" data-j="${j}" data-f="adv" data-v="${r.adv - 1}" aria-label="نقصان">−</button></span></div>` : ''}</div>`).join('');
+  return `<div class="k"><div class="r j"><b>الإقصائيات</b><button class="lnk" data-act="tnkoauto">ضبط تلقائي</button></div>
+    <div class="m mt">${chain}</div>
+    <div class="m mt" style="line-height:1.6">الدور بذهاب وإياب بياخد ${c.scopeWord || 'وحدتين'} متتاليتين (جولتين أو يومين) والنقط بتتجمع. التعادل: نقط الكابتن (أو النتايج المظبوطة) ثم القرعة.</div>
+    <div class="r mt" style="flex-wrap:wrap;gap:6px">${chip(0, 'data-v="one"', 'كلها مباراة واحدة', 'tnkopre')}${chip(0, 'data-v="two"', 'كلها ذهاب وإياب', 'tnkopre')}${chip(0, 'data-v="fin1"', 'ذهاب وإياب والنهائي مباراة', 'tnkopre')}${chip(0, 'data-v="fin2"', 'مباراة والنهائي ذهاب وإياب', 'tnkopre')}</div>
+    <div class="r j mt"><span class="m">عدد الأدوار</span><span class="r" style="gap:6px"><button class="bt" style="width:44px;padding:0" data-act="tnkon" data-d="1" aria-label="زيادة">+</button><span class="d" style="min-width:28px;text-align:center">${N(c.K)}</span><button class="bt" style="width:44px;padding:0" data-act="tnkon" data-d="-1" aria-label="نقصان">−</button></span></div>
+    ${rows}</div>`;
 }
 function vTourNew() {
   const tn = S.tn; if (!tn) return vLoading();
@@ -1228,14 +1291,16 @@ function vTourNew() {
     <div style="margin-top:8px">${c.uids.map(u => `<div class="r j" style="padding:6px 0;border-top:1px solid rgba(var(--fg),.14)"><span>${esc(((S.users || []).find(x => x.id === u) || {}).username || '؟')}</span><button class="bt" style="height:34px;padding:0 12px;font-size:13px" data-act="tnteam" data-u="${esc(u)}">${esc(tn.tnames[c.asg[u]] || 'فريق ' + N(c.asg[u] + 1))}</button></div>`).join('')}</div>` : '<div class="m mt">الفرق بتتكوّن بالقرعة وقت "إجراء القرعة".</div>'}</div>` : ''}
   ${step('عدد المجموعات', 'ممكن مجموعة واحدة (دوري)', N(tn.groups), 'groups')}
   <div class="k"><div class="r j"><div class="g"><b>أحجام المجموعات</b><div class="m">${c.sizes.map(N).join(' · ')}</div></div><button class="bt ${tn.custom ? 'on' : ''}" data-act="tncustom" style="height:36px;padding:0 12px">${tn.custom ? 'تلقائي' : 'تعديل'}</button></div>${tn.custom && tn.sizes ? tn.sizes.map((z, i) => `<div class="r j" style="padding-top:8px"><span>المجموعة ${String.fromCharCode(65 + i)}</span><span class="r" style="gap:6px"><button class="bt" style="width:44px;padding:0" data-act="tn" data-f="size" data-i="${i}" data-d="1" aria-label="زيادة">+</button><span class="d" style="min-width:28px;text-align:center">${N(z)}</span><button class="bt" style="width:44px;padding:0" data-act="tn" data-f="size" data-i="${i}" data-d="-1" aria-label="نقصان">−</button></span></div>`).join('') : ''}</div>
-  <div style="display:flex;gap:6px"><button class="bt ${tn.legs === 1 ? 'on' : ''}" data-act="tnlegs" data-v="1" style="flex:1;padding:0">ذهاب فقط</button><button class="bt ${tn.legs === 2 ? 'on' : ''}" data-act="tnlegs" data-v="2" style="flex:1;padding:0">ذهاب وإياب</button></div>
+  <div class="k"><b>شكل المواجهات في المجموعات</b><div class="tg mt">${[[2, '١ ضد ١'], [3, 'ثلاثية'], [4, 'رباعية']].map(([v, l]) => `<button class="bt ${c.mw === v ? 'on' : ''}" data-act="tnmw" data-v="${v}" style="padding:0 12px">${l}</button>`).join('')}</div>
+  ${c.mw > 2 ? `<div class="m mt" style="line-height:1.6">كل جولة المجموعة بتتقسم لمواجهات من ${N(c.mw)} ${c.ts > 1 ? 'فرق' : 'لاعبين'} (لو العدد مش بيقسم بتبقى أحجام متقاربة)، والترتيب بالنقط وكل مركز ليه نقط:</div>${c.mwPts.map((p, i) => `<div class="r j" style="padding-top:8px"><span>المركز ${N(i + 1)}</span><span class="r" style="gap:6px"><button class="bt" style="width:44px;padding:0" data-act="tnmwp" data-i="${i}" data-d="1" aria-label="زيادة">+</button><span class="d" style="min-width:28px;text-align:center">${N(p)}</span><button class="bt" style="width:44px;padding:0" data-act="tnmwp" data-i="${i}" data-d="-1" aria-label="نقصان">−</button></span></div>`).join('')}` : `<div style="display:flex;gap:6px" class="mt"><button class="bt ${tn.legs === 1 ? 'on' : ''}" data-act="tnlegs" data-v="1" style="flex:1;padding:0">ذهاب فقط</button><button class="bt ${tn.legs === 2 ? 'on' : ''}" data-act="tnlegs" data-v="2" style="flex:1;padding:0">ذهاب وإياب</button></div>`}</div>
   ${step('عدد الجولات في المجموعة', 'الأقصى ' + N(c.maxR || 0), N(c.R), 'rounds')}
   ${step('يتأهل من كل مجموعة', '٠ = دوري بدون إقصائيات', N(c.k), 'k')}
+  ${c.K ? koEditHtml(c) : ''}
   <div class="k"><b>المواجهات بنقط إيه؟</b><div class="tg mt">${[['f', 'الفانتاسي'], ['p', 'التوقعات'], ['c', 'الكروت'], ['s', 'صنفلي']].map(([k, l]) => `<button class="bt ${(tn.src || 'f') === k ? 'on' : ''}" data-act="tnsrc" data-v="${k}" style="padding:0 12px">${l}</button>`).join('')}</div></div>
   <div style="display:flex;gap:6px"><button class="bt ${tn.scope === 'gw' ? 'on' : ''}" data-act="tnscope" data-v="gw" style="flex:1;padding:0">نقط الجولة</button><button class="bt ${tn.scope === 'day' ? 'on' : ''}" data-act="tnscope" data-v="day" style="flex:1;padding:0">نقط اليوم</button></div>
   ${step(tn.scope === 'gw' ? 'أول جولة' : 'أول يوم', startLbl, tn.scope === 'gw' ? N(c.start || 0) : '', 'start')}
   ${step('مواجهات في كل ' + (tn.scope === 'gw' ? 'جولة' : 'يوم'), c.per > 1 ? 'نفس النقط، وكل مواجهة ضد خصم مختلف' : 'مواجهة واحدة في كل ' + (tn.scope === 'gw' ? 'جولة' : 'يوم'), N(c.per), 'per')}
-  <div class="k"><b>ملخص</b><div class="m mt">${c.ts > 1 ? N(c.np) + ' فريق (' + N(c.n) + ' لاعب، ' + N(c.ts) + ' ضد ' + N(c.ts) + ') · ' : N(c.n) + ' لاعب · '}${tn.groups === 1 ? 'دوري واحد' : N(tn.groups) + ' مجموعات'} (${c.sizes.map(N).join('/')}) · ${tn.legs === 2 ? 'ذهاب وإياب' : 'ذهاب فقط'}</div><div class="m">${N(c.R)} جولات مجموعات${c.K ? ' + ' + N(c.K) + ' أدوار إقصائية' : ''}${c.units ? ' · من ' + unitLabel(c.units[0]) + ' إلى ' + unitLabel(c.units[c.units.length - 1]) : ''}</div><div class="m">${tn.src === 'p' ? 'نقط التوقعات' : 'نقط الفانتاسي'}${c.per > 1 ? ' · ' + N(c.per) + ' مواجهات في كل ' + (tn.scope === 'gw' ? 'جولة' : 'يوم') : ''}</div><div class="m">التعادل في الإقصائيات: ${tn.src === 'p' ? 'عدد النتايج المظبوطة' : 'نقط الكابتن'} ثم القرعة. اللاعب المحظور بيخسر بالانسحاب.</div>${c.err ? `<div class="err mt">${esc(c.err)}</div>` : ''}</div>
+  <div class="k"><b>ملخص</b><div class="m mt">${c.ts > 1 ? N(c.np) + ' فريق (' + N(c.n) + ' لاعب، ' + N(c.ts) + ' ضد ' + N(c.ts) + ') · ' : N(c.n) + ' لاعب · '}${tn.groups === 1 ? 'دوري واحد' : N(tn.groups) + ' مجموعات'} (${c.sizes.map(N).join('/')}) · ${c.mw > 2 ? 'مواجهات ' + (c.mw === 3 ? 'ثلاثية' : 'رباعية') : (c.legs === 2 ? 'ذهاب وإياب' : 'ذهاب فقط')}</div><div class="m">${N(c.R)} جولات مجموعات${c.K ? ' + ' + N(c.K) + ' أدوار إقصائية' : ''}${c.units ? ' · من ' + unitLabel(c.units[0]) + ' إلى ' + unitLabel(c.units[c.units.length - 1]) : ''}</div><div class="m">${tn.src === 'p' ? 'نقط التوقعات' : 'نقط الفانتاسي'}${c.per > 1 ? ' · ' + N(c.per) + ' مواجهات في كل ' + (tn.scope === 'gw' ? 'جولة' : 'يوم') : ''}</div><div class="m">التعادل في الإقصائيات: ${tn.src === 'p' ? 'عدد النتايج المظبوطة' : 'نقط الكابتن'} ثم القرعة. اللاعب المحظور بيخسر بالانسحاب.</div>${c.err ? `<div class="err mt">${esc(c.err)}</div>` : ''}</div>
   <button class="bt on" data-act="tndraw" style="height:52px;margin-bottom:8px" ${c.err ? 'disabled' : ''}>إجراء القرعة</button></div>`;
 }
 async function createTour(redraw) {
@@ -1249,8 +1314,8 @@ async function createTour(redraw) {
     teams = {}; grp.forEach((m, i) => { teams['T' + (i + 1)] = { name: ((tn.tform === 'manual' && tn.tnames[i]) || '').trim() || 'فريق ' + (i + 1), uids: m }; });
     parts = Object.keys(teams);
   }
-  const dr = makeDraw(c.sizes, tn.legs, c.R, parts, cryptoRand);
-  const data = { name: tn.name.trim(), scope: tn.scope, src: ['p', 'c', 's'].includes(tn.src) ? tn.src : 'f', per: c.per, status: 'draft', cfg: { groups: tn.groups, sizes: c.sizes, legs: tn.legs, rounds: c.R, qualifiers: c.k }, players: names, ...(teams ? { teams, team: { size: c.ts, mode: tn.tmode === 'duel' ? 'duel' : 'sum', form: tn.tform === 'manual' ? 'manual' : 'random' } } : {}), groups: dr.groups, fixtures: dr.fixtures, units: c.units, koRounds: c.K, createdAt: serverTimestamp() };
+  const dr = c.mw > 2 ? makeDrawMW(c.sizes, c.mw, c.R, parts, cryptoRand) : makeDraw(c.sizes, c.legs, c.R, parts, cryptoRand);
+  const data = { name: tn.name.trim(), scope: tn.scope, src: ['p', 'c', 's'].includes(tn.src) ? tn.src : 'f', per: c.per, status: 'draft', cfg: { groups: tn.groups, sizes: c.sizes, legs: c.legs, rounds: c.R, qualifiers: c.k, ...(c.mw > 2 ? { mw: c.mw, mwPts: { [c.mw]: [...c.mwPts].sort((x, y) => y - x) } } : {}) }, players: names, ...(teams ? { teams, team: { size: c.ts, mode: tn.tmode === 'duel' ? 'duel' : 'sum', form: tn.tform === 'manual' ? 'manual' : 'random' } } : {}), groups: dr.groups, fixtures: dr.fixtures, units: c.units, koRounds: c.K, ...(c.K ? { ko: c.ko } : {}), createdAt: serverTimestamp() };
   const id = Date.now().toString(36);
   await setDoc(doc(db, 'tournaments', id), data);
   await loadTours();
@@ -2087,6 +2152,26 @@ const ACTIONS = {
     render();
   },
   tnlegs(el) { S.tn.legs = Number(el.dataset.v); S.tn.rounds = null; render(); },
+  tnmw(el) { const tn = S.tn; tn.mw = Number(el.dataset.v); tn.rounds = null; if (tn.mw > 2) tn.legs = 1; render(); },
+  tnmwp(el) { const tn = S.tn, a = tn.mwPts[tn.mw]; if (!a) return; const i = Number(el.dataset.i); a[i] = Math.max(0, Math.min(99, a[i] + Number(el.dataset.d))); render(); },
+  tnko(el) {
+    const tn = S.tn, c = tnCalc(); tn.ko = c.ko.map(r => ({ ...r })); tn.koSig = c.sig;
+    const r = tn.ko[Number(el.dataset.j)], f = el.dataset.f, v = Number(el.dataset.v); if (!r) return;
+    if (f === 'size') { r.size = v; r.adv = v === 2 ? 1 : Math.min(r.adv || 1, v - 1); }
+    else if (f === 'legs') r.legs = v;
+    else if (f === 'adv') r.adv = Math.max(1, Math.min(v, r.size - 1));
+    render();
+  },
+  tnkon(el) {
+    const tn = S.tn, c = tnCalc(), d = Number(el.dataset.d); tn.ko = c.ko.map(r => ({ ...r })); tn.koSig = c.sig;
+    if (d > 0) { if (tn.ko.length < 8) tn.ko.unshift({ size: 2, adv: 1, legs: 1 }); } else if (tn.ko.length > 1) tn.ko.shift();
+    render();
+  },
+  tnkopre(el) {
+    const tn = S.tn, c = tnCalc(), v = el.dataset.v, K = c.ko.length;
+    tn.ko = c.ko.map((r, j) => ({ ...r, legs: v === 'one' ? 1 : v === 'two' ? 2 : v === 'fin1' ? (j === K - 1 ? 1 : 2) : (j === K - 1 ? 2 : 1) })); tn.koSig = c.sig; render();
+  },
+  tnkoauto() { S.tn.ko = null; render(); },
   tnscope(el) { S.tn.scope = el.dataset.v; S.tn.start = null; render(); },
   tnsrc(el) { S.tn.src = el.dataset.v; render(); },
   tnmode(el) { S.tn.tmode = el.dataset.v; render(); },
@@ -2114,7 +2199,7 @@ const ACTIONS = {
       }
       parts = Object.keys(t.teams);
     }
-    const dr = makeDraw(t.cfg.sizes, t.cfg.legs, t.cfg.rounds, parts, cryptoRand);
+    const dr = t.cfg.mw > 2 ? makeDrawMW(t.cfg.sizes, t.cfg.mw, t.cfg.rounds, parts, cryptoRand) : makeDraw(t.cfg.sizes, t.cfg.legs, t.cfg.rounds, parts, cryptoRand);
     try { await updateDoc(doc(db, 'tournaments', S.tour.id), { groups: dr.groups, fixtures: dr.fixtures, ...upd }); t.groups = dr.groups; t.fixtures = dr.fixtures; toast('اتعملت قرعة جديدة'); }
     catch (e) { toast('مقدرتش أعيد القرعة: ' + (e.code || e.message)); }
     render();
